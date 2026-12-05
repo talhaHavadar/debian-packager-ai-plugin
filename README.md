@@ -45,6 +45,38 @@ Claude Code has no per-server startup timeout. The first start took 5 to 8 secon
 
 Codex does not pass `XDG_*` variables to MCP servers, so the plugin uses the default paths under your home directory there.
 
+## Use a local model with Claude Code
+
+The builds and checks run on your machine either way. Only the model needs a server. Claude Code can use any server that speaks the Anthropic Messages API, such as `llama-server` from llama.cpp. This setup was tested with `unsloth/gemma-4-26B-A4B-it-GGUF:Q4_K_M` served by `llama-server`.
+
+1. Start `llama-server` with your model and with tool calling enabled. For llama.cpp that is the `--jinja` flag. Note its host and port.
+2. Add this function to `~/.bashrc`, with your host, port and model name:
+
+   ```sh
+   claude-local() {
+       ANTHROPIC_BASE_URL=http://<host>:<port> \
+       ANTHROPIC_AUTH_TOKEN=dummy \
+       ANTHROPIC_MODEL="<model>" \
+       ANTHROPIC_DEFAULT_HAIKU_MODEL="<model>" \
+       CLAUDE_CODE_AUTO_MODE_SERVER=0 \
+       CLAUDE_CODE_AUTO_MODE_MODEL="<model>" \
+       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+       claude "$@"
+   }
+   ```
+
+3. Run `claude-local`. Plain `claude` keeps your usual setup.
+
+What the variables do:
+
+- `ANTHROPIC_BASE_URL` points Claude Code at `llama-server`.
+- `ANTHROPIC_AUTH_TOKEN` can be any value. `llama-server` only checks it when started with `--api-key`.
+- `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` send the main conversation and the small background tasks to the local model.
+- `CLAUDE_CODE_AUTO_MODE_SERVER=0` and `CLAUDE_CODE_AUTO_MODE_MODEL` run the auto mode permission classifier on the local model.
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns off telemetry and other calls the session does not need.
+
+A smaller local model may follow the skills less closely than a hosted one. The `review` output is the same whichever model reads it, so check the model's findings against the step results.
+
 ## Setup, optional
 
 Run setup to choose builders, to pull images before the first build, or to install without the plugin system:
