@@ -15,7 +15,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck plugins/debian-packager/bin/* scripts/*.sh
       - name: syntax
@@ -29,20 +29,20 @@ jobs:
       # Set to "release" once interstellar and the wormholes publish release assets.
       INSTALL_MODE: source
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: plugin
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.INSTALL_MODE == 'source'
         with:
           repository: talhaHavadar/interstellar
           path: interstellar
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.INSTALL_MODE == 'source'
         with:
           repository: talhaHavadar/wormholes
           path: wormholes
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         if: env.INSTALL_MODE == 'source'
         with:
           go-version: stable

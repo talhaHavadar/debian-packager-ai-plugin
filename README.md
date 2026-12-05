@@ -70,6 +70,16 @@ Files, with the XDG variables honored:
 
 The `contained` script is written by the contained-debdev wormhole on the first build, to `~/.local/share/debian-packager-ai/contained`. It needs no root.
 
+## Releases
+
+Setup downloads three release assets, pinned in `plugins/debian-packager/versions`:
+
+- interstellar `vX.Y.Z`
+- debian-packager `debian-packager@vX.Y.Z`
+- contained-debdev `contained-debdev@vX.Y.Z`
+
+To move to new releases, change `versions`. Nothing else needs to change. If a pinned release has no binaries, setup stops and names the tag. Use `--from-source` until the release exists.
+
 ## Commands
 
 - `debian-packager-ai doctor` prints versions and paths, checks the runtime and images, and runs an MCP handshake against the launcher. It exits non-zero on any failure.

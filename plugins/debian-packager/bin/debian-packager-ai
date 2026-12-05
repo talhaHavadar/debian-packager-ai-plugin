@@ -99,18 +99,27 @@ check_tools() {
 fetch() {
 	if need curl; then
 		if [ -t 2 ]; then prog=--progress-bar; else prog=-sS; fi
-		curl -fL --retry 2 "$prog" -o "$2" "$1" || die "download failed: $1"
+		code=$(curl -L --retry 2 "$prog" -o "$2" -w '%{http_code}' "$1") || die "download failed: $1"
+		case $code in
+		2??) return 0 ;;
+		404) return 44 ;;
+		*) die "download failed with HTTP $code: $1" ;;
+		esac
 	else
-		wget -q -O "$2" "$1" || die "download failed: $1"
+		wget -q -O "$2" "$1" || { [ $? -eq 8 ] && return 44; die "download failed: $1"; }
 	fi
 }
 
 fetch_verified() {
-	base=$1 asset=$2 dir=$3
+	tag=$1 base=$2 asset=$3 dir=$4
 	mkdir -p "$dir"
 	say "Downloading $asset"
-	fetch "$base/$asset" "$dir/$asset"
-	fetch "$base/SHA256SUMS" "$dir/SHA256SUMS"
+	rc=0
+	fetch "$base/$asset" "$dir/$asset" || rc=$?
+	if [ "$rc" = 44 ]; then
+		die "the pinned release $tag has no binaries yet. Run: $self setup --from-source <interstellar checkout> <wormholes checkout>"
+	fi
+	fetch "$base/SHA256SUMS" "$dir/SHA256SUMS" || die "could not download SHA256SUMS for $tag"
 	grep "  $asset\$" "$dir/SHA256SUMS" >"$dir/expected" ||
 		die "$asset is not listed in SHA256SUMS"
 	(cd "$dir" && sha256sum -c expected >/dev/null) ||
@@ -123,8 +132,14 @@ put() {
 	cp "$1" "$2.new" && chmod 0755 "$2.new" && mv -f "$2.new" "$2"
 }
 
+install_wormhole() {
+	fetch_verified "$1@v$2" "$github/wormholes/releases/download/$1%40v$2" \
+		"$1_$2_linux_$cpu.tar.gz" "$work/$1"
+	put "$work/$1/$1" "$data/wormholes/$1"
+}
+
 install_release() {
-	a=$(arch)
+	cpu=$(arch)
 	iv=$(version_of interstellar)
 	pv=$(version_of debian-packager)
 	cv=$(version_of contained-debdev)
@@ -132,20 +147,16 @@ install_release() {
 	work=$(mktemp -d "$data/dl.XXXXXX")
 	trap 'rm -rf "$work"' EXIT
 
-	fetch_verified "$github/interstellar/releases/download/v$iv" \
-		"interstellard_${iv}_linux_$a.tar.gz" "$work/i"
+	fetch_verified "interstellar v$iv" "$github/interstellar/releases/download/v$iv" \
+		"interstellard_${iv}_linux_$cpu.tar.gz" "$work/i"
 	put "$work/i/interstellard" "$data/bin/interstellard"
 	for w in ssh local-exec; do
 		[ -f "$work/i/wormholes/$w" ] || die "interstellar release has no wormholes/$w"
 		put "$work/i/wormholes/$w" "$data/wormholes/$w"
 	done
 
-	for pair in "debian-packager $pv" "contained-debdev $cv"; do
-		set -- $pair
-		fetch_verified "$github/wormholes/releases/download/$1%40v$2" \
-			"$1_$2_linux_$a.tar.gz" "$work/$1"
-		put "$work/$1/$1" "$data/wormholes/$1"
-	done
+	install_wormhole debian-packager "$pv"
+	install_wormhole contained-debdev "$cv"
 	rm -rf "$work"
 	trap - EXIT
 	printf 'interstellar=%s\ndebian-packager=%s\ncontained-debdev=%s\nsource=release\n' \
@@ -172,8 +183,8 @@ install_source() {
 		say "Building $w"
 		gobuild "$wdir/$w" "$data/wormholes/$w"
 	done
-	printf 'interstellar=local\ndebian-packager=local\ncontained-debdev=local\nsource=%s\n' \
-		"$idir $wdir" >"$data/installed"
+	printf 'interstellar=local\ndebian-packager=local\ncontained-debdev=local\nsource=local\nsource_interstellar=%s\nsource_wormholes=%s\n' \
+		"$idir" "$wdir" >"$data/installed"
 }
 
 image_for() {
@@ -328,7 +339,8 @@ NEXT
 }
 
 cmd_setup() {
-	builders= runtime= force=0 yes=0 pull=1 from_source=
+	builders="" runtime="" force=0 yes=0 pull=1 from_source=""
+	src_i="" src_w=""
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--builders) builders=${2:?--builders needs a value}; shift 2 ;;
@@ -338,7 +350,7 @@ cmd_setup() {
 		--no-pull) pull=0; shift ;;
 		--from-source)
 			[ $# -ge 3 ] || die "--from-source needs two paths: INTERSTELLAR_DIR WORMHOLES_DIR"
-			from_source="$2 $3"; shift 3 ;;
+			from_source=1 src_i=$2 src_w=$3; shift 3 ;;
 		*) die "unknown setup option '$1'" ;;
 		esac
 	done
@@ -358,8 +370,7 @@ cmd_setup() {
 
 	mkdir -p "$data" "$state"
 	if [ -n "$from_source" ]; then
-		set -- $from_source
-		install_source "$1" "$2"
+		install_source "$src_i" "$src_w"
 	else
 		install_release
 	fi
@@ -385,10 +396,9 @@ cmd_update() {
 	runtime=$(config_runtime)
 	from_source=
 	check_tools
-	src=$(sed -n 's/^source=//p' "$data/installed")
-	if [ "$src" != release ]; then
-		set -- $src
-		install_source "$1" "$2"
+	if [ "$(sed -n 's/^source=//p' "$data/installed")" != release ]; then
+		install_source "$(sed -n 's/^source_interstellar=//p' "$data/installed")" \
+			"$(sed -n 's/^source_wormholes=//p' "$data/installed")"
 	else
 		install_release
 	fi
