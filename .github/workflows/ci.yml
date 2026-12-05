@@ -26,8 +26,7 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     env:
-      # Set to "release" once interstellar and the wormholes publish release assets.
-      INSTALL_MODE: source
+      INSTALL_MODE: release
     steps:
       - uses: actions/checkout@v7
         with:
