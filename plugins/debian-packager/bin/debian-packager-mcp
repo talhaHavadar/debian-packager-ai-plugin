@@ -7,5 +7,5 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/debian-packager-ai
 "$here/debian-packager-ai" bootstrap >&2 || exit 1
 
 mkdir -p "$state"
-exec "$data/bin/interstellard" --stdio --config "$config" \
+exec "$data/bin/interstellard" --stdio --mcp-keepalive=-1s --config "$config" \
 	--wormhole-dir "$data/wormholes" --audit-log "$state/audit.jsonl"
