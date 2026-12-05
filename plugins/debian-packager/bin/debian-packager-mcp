@@ -1,0 +1,17 @@
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+data=${XDG_DATA_HOME:-$HOME/.local/share}/debian-packager-ai
+config=${XDG_CONFIG_HOME:-$HOME/.config}/debian-packager-ai/config.yaml
+state=${XDG_STATE_HOME:-$HOME/.local/state}/debian-packager-ai
+
+for f in "$data/bin/interstellard" "$data/wormholes/debian-packager" \
+	"$data/wormholes/contained-debdev"; do
+	if [ ! -x "$f" ] || [ ! -f "$config" ]; then
+		echo "debian-packager: setup has not run. Run: $here/debian-packager-ai setup" >&2
+		exit 1
+	fi
+done
+
+mkdir -p "$state"
+exec "$data/bin/interstellard" --stdio --config "$config" \
+	--wormhole-dir "$data/wormholes" --audit-log "$state/audit.jsonl"

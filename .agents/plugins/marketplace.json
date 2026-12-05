@@ -1,0 +1,12 @@
+{
+  "name": "debian-packager-ai",
+  "interface": { "displayName": "Debian packager" },
+  "plugins": [
+    {
+      "name": "debian-packager",
+      "source": { "source": "local", "path": "./plugins/debian-packager" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pull_images:
+        description: Pull the builder image in the smoke job
+        type: boolean
+        default: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck plugins/debian-packager/bin/* scripts/*.sh
+      - name: syntax
+        run: for f in plugins/debian-packager/bin/* scripts/*.sh; do sh -n "$f"; done
+      - name: manifests and skills
+        run: scripts/check-manifests.sh
+
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      # Set to "release" once interstellar and the wormholes publish release assets.
+      INSTALL_MODE: source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+      - uses: actions/checkout@v4
+        if: env.INSTALL_MODE == 'source'
+        with:
+          repository: talhaHavadar/interstellar
+          path: interstellar
+      - uses: actions/checkout@v4
+        if: env.INSTALL_MODE == 'source'
+        with:
+          repository: talhaHavadar/wormholes
+          path: wormholes
+      - uses: actions/setup-go@v6
+        if: env.INSTALL_MODE == 'source'
+        with:
+          go-version: stable
+          cache: false
+      - name: setup
+        run: |
+          args="--yes --builders debian-unstable"
+          if [ "${{ inputs.pull_images }}" != "true" ]; then args="$args --no-pull"; fi
+          if [ "$INSTALL_MODE" = source ]; then
+            args="$args --from-source $PWD/interstellar $PWD/wormholes"
+          fi
+          plugin/plugins/debian-packager/bin/debian-packager-ai setup $args
+      - name: doctor
+        run: |
+          if [ "${{ inputs.pull_images }}" != "true" ]; then
+            echo "Image checks are expected to fail without a pull. Running the handshake only."
+            plugin/plugins/debian-packager/bin/debian-packager-ai doctor | tee doctor.out || true
+            grep -q "tool listed: debian-packager__review" doctor.out
+          else
+            plugin/plugins/debian-packager/bin/debian-packager-ai doctor
+          fi

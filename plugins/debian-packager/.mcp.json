@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "debian-packager": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/debian-packager-mcp"
+    }
+  }
+}

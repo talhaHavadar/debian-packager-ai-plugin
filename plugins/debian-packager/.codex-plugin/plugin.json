@@ -1,0 +1,39 @@
+{
+  "name": "debian-packager",
+  "version": "0.1.0",
+  "description": "Review, build and lint Debian source packages in a container, with Debian policy and debhelper lookups.",
+  "author": {
+    "name": "Talha Can Havadar"
+  },
+  "homepage": "https://github.com/talhaHavadar/interstellar",
+  "license": "MIT",
+  "keywords": [
+    "debian",
+    "packaging",
+    "mcp",
+    "lintian",
+    "sbuild"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "debian-packager": {
+      "command": "./bin/debian-packager-mcp",
+      "cwd": "."
+    }
+  },
+  "interface": {
+    "displayName": "Debian packager",
+    "shortDescription": "Review and build Debian packages",
+    "longDescription": "Review, build and lint Debian source packages in a local container, with lookups for Debian policy, debhelper compat levels and archive contents. Runs through the interstellar gateway.",
+    "developerName": "Talha Can Havadar",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Review the Debian package at this Salsa URL as a sponsor would",
+      "Build this source package and report lintian findings"
+    ]
+  }
+}

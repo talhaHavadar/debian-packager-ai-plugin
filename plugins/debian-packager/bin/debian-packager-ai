@@ -1,0 +1,556 @@
+#!/bin/sh
+set -eu
+
+here=$(dirname "$(readlink -f "$0")")
+self="$here/debian-packager-ai"
+launcher="$here/debian-packager-mcp"
+versions_file="$here/../versions"
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}/debian-packager-ai
+config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/debian-packager-ai
+config=$config_dir/config.yaml
+state=${XDG_STATE_HOME:-$HOME/.local/state}/debian-packager-ai
+audit=$state/audit.jsonl
+github=${DPA_GITHUB:-https://github.com/talhaHavadar}
+registry=ghcr.io/talhahavadar/contained-debdev
+all_builders="debian-unstable ubuntu-resolute ubuntu-devel"
+
+die() {
+	echo "debian-packager-ai: $*" >&2
+	exit 1
+}
+
+say() {
+	echo "$*"
+}
+
+usage() {
+	cat <<USAGE
+Usage: debian-packager-ai <command> [options]
+
+Commands:
+  setup       Install the gateway and wormholes, write the config, pull builder images.
+  doctor      Check the install and run a real MCP handshake.
+  update      Reinstall the pinned binaries and refresh the configured images.
+  config      Print the config, audit log and install paths.
+  uninstall   Remove the install. Add --purge to remove config and logs too.
+  register    Register the launcher with Claude Code or Codex without the plugin system.
+
+setup options:
+  --builders a,b      Builders to configure: debian-unstable, ubuntu-resolute, ubuntu-devel.
+  --runtime NAME      Container runtime: podman or docker. Default: podman if present.
+  --yes               Do not ask questions. Default builder: debian-unstable.
+  --force             Replace a config that was edited by hand (the old one is kept as .bak).
+  --no-pull           Do not pull builder images.
+  --from-source INTERSTELLAR_DIR WORMHOLES_DIR
+                      Build binaries from local checkouts with go instead of downloading.
+
+register options:
+  --harness claude|codex
+USAGE
+}
+
+need() {
+	command -v "$1" >/dev/null 2>&1
+}
+
+is_tty() {
+	[ -t 0 ]
+}
+
+version_of() {
+	sed -n "s/^$1=//p" "$versions_file"
+}
+
+arch() {
+	case $(uname -m) in
+	x86_64 | amd64) echo amd64 ;;
+	aarch64 | arm64) echo arm64 ;;
+	*) die "unsupported CPU architecture $(uname -m). Only amd64 and arm64 are supported." ;;
+	esac
+}
+
+pick_runtime() {
+	if [ -n "${runtime:-}" ]; then
+		need "$runtime" || die "container runtime '$runtime' not found in PATH"
+		return
+	fi
+	if need podman; then
+		runtime=podman
+	elif need docker; then
+		runtime=docker
+	else
+		die "no container runtime found. Install podman (preferred) or docker, then run setup again."
+	fi
+}
+
+check_tools() {
+	for t in tar sha256sum; do
+		need "$t" || die "required tool '$t' not found in PATH"
+	done
+	if [ -z "$from_source" ]; then
+		need curl || need wget || die "need curl or wget to download the release binaries"
+	else
+		need go || die "--from-source needs go in PATH"
+	fi
+	pick_runtime
+}
+
+fetch() {
+	if need curl; then
+		if [ -t 2 ]; then prog=--progress-bar; else prog=-sS; fi
+		curl -fL --retry 2 "$prog" -o "$2" "$1" || die "download failed: $1"
+	else
+		wget -q -O "$2" "$1" || die "download failed: $1"
+	fi
+}
+
+fetch_verified() {
+	base=$1 asset=$2 dir=$3
+	mkdir -p "$dir"
+	say "Downloading $asset"
+	fetch "$base/$asset" "$dir/$asset"
+	fetch "$base/SHA256SUMS" "$dir/SHA256SUMS"
+	grep "  $asset\$" "$dir/SHA256SUMS" >"$dir/expected" ||
+		die "$asset is not listed in SHA256SUMS"
+	(cd "$dir" && sha256sum -c expected >/dev/null) ||
+		die "checksum mismatch for $asset"
+	tar -xzf "$dir/$asset" -C "$dir"
+}
+
+put() {
+	mkdir -p "$(dirname "$2")"
+	cp "$1" "$2.new" && chmod 0755 "$2.new" && mv -f "$2.new" "$2"
+}
+
+install_release() {
+	a=$(arch)
+	iv=$(version_of interstellar)
+	pv=$(version_of debian-packager)
+	cv=$(version_of contained-debdev)
+	mkdir -p "$data"
+	work=$(mktemp -d "$data/dl.XXXXXX")
+	trap 'rm -rf "$work"' EXIT
+
+	fetch_verified "$github/interstellar/releases/download/v$iv" \
+		"interstellard_${iv}_linux_$a.tar.gz" "$work/i"
+	put "$work/i/interstellard" "$data/bin/interstellard"
+	for w in ssh local-exec; do
+		[ -f "$work/i/wormholes/$w" ] || die "interstellar release has no wormholes/$w"
+		put "$work/i/wormholes/$w" "$data/wormholes/$w"
+	done
+
+	for pair in "debian-packager $pv" "contained-debdev $cv"; do
+		set -- $pair
+		fetch_verified "$github/wormholes/releases/download/$1%40v$2" \
+			"$1_$2_linux_$a.tar.gz" "$work/$1"
+		put "$work/$1/$1" "$data/wormholes/$1"
+	done
+	rm -rf "$work"
+	trap - EXIT
+	printf 'interstellar=%s\ndebian-packager=%s\ncontained-debdev=%s\nsource=release\n' \
+		"$iv" "$pv" "$cv" >"$data/installed"
+}
+
+gobuild() {
+	(cd "$1" && CGO_ENABLED=0 go build -trimpath -o "$2" "${3:-.}") ||
+		die "go build failed in $1"
+}
+
+install_source() {
+	idir=$1 wdir=$2
+	[ -d "$idir/cmd/interstellard" ] || die "$idir is not an interstellar checkout"
+	[ -d "$wdir/debian-packager" ] || die "$wdir is not a wormholes checkout"
+	mkdir -p "$data/bin" "$data/wormholes"
+	say "Building interstellard"
+	gobuild "$idir" "$data/bin/interstellard" ./cmd/interstellard
+	for w in ssh local-exec; do
+		say "Building $w"
+		gobuild "$idir" "$data/wormholes/$w" "./wormholes/$w"
+	done
+	for w in debian-packager contained-debdev; do
+		say "Building $w"
+		gobuild "$wdir/$w" "$data/wormholes/$w"
+	done
+	printf 'interstellar=local\ndebian-packager=local\ncontained-debdev=local\nsource=%s\n' \
+		"$idir $wdir" >"$data/installed"
+}
+
+image_for() {
+	echo "$registry:$1"
+}
+
+valid_builder() {
+	for b in $all_builders; do
+		[ "$b" = "$1" ] && return 0
+	done
+	return 1
+}
+
+ask_builders() {
+	say "Builders to configure. Each image is about 1.1 GB."
+	i=1
+	for b in $all_builders; do
+		say "  $i) $b"
+		i=$((i + 1))
+	done
+	printf 'Choose names or numbers, comma separated [debian-unstable]: '
+	read -r answer || answer=
+	[ -n "$answer" ] || answer=debian-unstable
+	out=
+	for tok in $(echo "$answer" | tr ',' ' '); do
+		case $tok in
+		1 | 2 | 3) tok=$(echo "$all_builders" | cut -d' ' -f"$tok") ;;
+		esac
+		valid_builder "$tok" || die "unknown builder '$tok'"
+		out="$out $tok"
+	done
+	builders=$(echo "$out" | tr ' ' ',' | sed 's/^,//')
+}
+
+write_config() {
+	out=$1
+	{
+		cat <<HEAD
+# Generated by debian-packager-ai setup. Edit freely: setup asks before it
+# replaces a file that differs from what it generated.
+#
+# Each target is a builder the agent can pick with the builder_target argument.
+# Builds run in privileged containers started from the image below.
+targets:
+HEAD
+		for b in $(echo "$builders" | tr ',' ' '); do
+			cat <<TARGET
+  $b:
+    wormhole: contained-debdev
+    port: exec
+    config:
+      image: $(image_for "$b")
+      runtime: $runtime
+      contained_path: $data/contained
+      ensure_deps: true
+TARGET
+		done
+		cat <<'TAIL'
+
+  # A builder on another machine. The container runs on the host that the ssh
+  # target reaches. Uncomment both targets and fill in the host details.
+  # build-box-ssh:
+  #   wormhole: ssh
+  #   port: target
+  #   visible: false
+  #   config:
+  #     host: build.example.com
+  #     user: builder
+  #     key_file: ~/.ssh/id_ed25519
+  #     known_hosts_file: ~/.ssh/known_hosts
+  # remote-unstable:
+  #   wormhole: contained-debdev
+  #   port: exec
+  #   via:
+  #     host: build-box-ssh
+  #   config:
+  #     image: ghcr.io/talhahavadar/contained-debdev:debian-unstable
+  #     ensure_deps: true
+  #     install_runtime: true
+
+# Tools that run caller-supplied commands stay denied. This is the interstellar
+# default, written out here so it is easy to see.
+policy:
+  deny_capabilities: [exec.arbitrary]
+TAIL
+	} >"$out"
+}
+
+confirm() {
+	is_tty || return 1
+	printf '%s [y/N] ' "$1"
+	read -r a || a=
+	case $a in y | Y | yes) return 0 ;; esac
+	return 1
+}
+
+install_config() {
+	mkdir -p "$config_dir"
+	new=$(mktemp)
+	write_config "$new"
+	if [ -f "$config" ]; then
+		cur=$(sha256sum <"$config" | cut -d' ' -f1)
+		gen=$(cat "$config_dir/.generated.sha256" 2>/dev/null || true)
+		if [ "$cur" != "$gen" ] && [ "$cur" != "$(sha256sum <"$new" | cut -d' ' -f1)" ]; then
+			if [ "$force" = 1 ] || confirm "Config $config was edited by hand. Replace it (a .bak copy is kept)?"; then
+				cp "$config" "$config.bak"
+			else
+				say "Kept your edited config at $config. Use --force to replace it."
+				rm -f "$new"
+				return
+			fi
+		fi
+	fi
+	mv "$new" "$config"
+	chmod 0644 "$config"
+	sha256sum <"$config" | cut -d' ' -f1 >"$config_dir/.generated.sha256"
+	say "Wrote $config"
+}
+
+image_present() {
+	"$runtime" image inspect "$1" >/dev/null 2>&1
+}
+
+pull_images() {
+	for img in "$@"; do
+		if image_present "$img"; then
+			say "Image already present: $img"
+		else
+			say "Pulling $img (about 1.1 GB, this can take a few minutes)"
+			"$runtime" pull "$img" || die "pulling $img failed"
+		fi
+	done
+}
+
+config_images() {
+	sed -n 's/^ *image: *//p' "$config" 2>/dev/null | grep -v '^#' | sort -u
+}
+
+config_runtime() {
+	sed -n 's/^ *runtime: *//p' "$config" 2>/dev/null | head -n1
+}
+
+next_steps() {
+	cat <<NEXT
+
+Setup is done. Next:
+  Claude Code: restart it or run /reload-plugins, then ask for a package review.
+  Codex:       restart Codex, then ask for a package review.
+  Without the plugin system: $self register --harness claude|codex
+Check the install any time with: $self doctor
+NEXT
+}
+
+cmd_setup() {
+	builders= runtime= force=0 yes=0 pull=1 from_source=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--builders) builders=${2:?--builders needs a value}; shift 2 ;;
+		--runtime) runtime=${2:?--runtime needs a value}; shift 2 ;;
+		--yes | -y) yes=1; shift ;;
+		--force) force=1; shift ;;
+		--no-pull) pull=0; shift ;;
+		--from-source)
+			[ $# -ge 3 ] || die "--from-source needs two paths: INTERSTELLAR_DIR WORMHOLES_DIR"
+			from_source="$2 $3"; shift 3 ;;
+		*) die "unknown setup option '$1'" ;;
+		esac
+	done
+	[ -f "$versions_file" ] || die "missing $versions_file"
+	check_tools
+
+	if [ -z "$builders" ]; then
+		if [ "$yes" = 0 ] && is_tty; then
+			ask_builders
+		else
+			builders=debian-unstable
+		fi
+	fi
+	for b in $(echo "$builders" | tr ',' ' '); do
+		valid_builder "$b" || die "unknown builder '$b'. Choose from: $all_builders"
+	done
+
+	mkdir -p "$data" "$state"
+	if [ -n "$from_source" ]; then
+		set -- $from_source
+		install_source "$1" "$2"
+	else
+		install_release
+	fi
+	install_config
+
+	if [ "$pull" = 1 ]; then
+		imgs=
+		for b in $(echo "$builders" | tr ',' ' '); do
+			imgs="$imgs $(image_for "$b")"
+		done
+		# shellcheck disable=SC2086
+		pull_images $imgs
+	else
+		say "Skipped image pull. Pull the images before the first build."
+	fi
+	next_steps
+}
+
+cmd_update() {
+	[ -f "$data/installed" ] || die "not installed. Run: $self setup"
+	pull=1
+	[ "${1:-}" = "--no-pull" ] && pull=0
+	runtime=$(config_runtime)
+	from_source=
+	check_tools
+	src=$(sed -n 's/^source=//p' "$data/installed")
+	if [ "$src" != release ]; then
+		set -- $src
+		install_source "$1" "$2"
+	else
+		install_release
+	fi
+	if [ "$pull" = 1 ]; then
+		# shellcheck disable=SC2046
+		pull_images $(config_images)
+	fi
+	say "Updated."
+}
+
+cmd_config() {
+	say "config:    $config"
+	say "audit log: $audit"
+	say "install:   $data"
+	say "Edit the config, then restart Claude Code or Codex. Setup keeps a hand-edited config unless you pass --force."
+}
+
+cmd_uninstall() {
+	purge=0 yes=0
+	for a in "$@"; do
+		case $a in
+		--purge) purge=1 ;;
+		--yes | -y) yes=1 ;;
+		*) die "unknown uninstall option '$a'" ;;
+		esac
+	done
+	if [ "$yes" = 0 ]; then
+		confirm "Remove $data$([ "$purge" = 1 ] && echo ", $config_dir and $state")?" || die "cancelled"
+	fi
+	rm -rf "$data"
+	if [ "$purge" = 1 ]; then
+		rm -rf "$config_dir" "$state"
+	fi
+	say "Removed. Builder images stay in your container runtime; remove them with: podman rmi <image>"
+	say "Also remove the plugin from Claude Code or Codex, or run: claude mcp remove debian-packager / codex mcp remove debian-packager"
+}
+
+cmd_register() {
+	harness=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--harness) harness=${2:?--harness needs a value}; shift 2 ;;
+		*) die "unknown register option '$1'" ;;
+		esac
+	done
+	case $harness in
+	claude)
+		need claude || die "claude not found in PATH"
+		claude mcp add --scope user debian-packager -- "$launcher"
+		;;
+	codex)
+		need codex || die "codex not found in PATH"
+		codex mcp add debian-packager -- "$launcher"
+		;;
+	*) die "use --harness claude or --harness codex" ;;
+	esac
+	say "Registered. Restart Claude Code or Codex to load the server."
+}
+
+fail=0
+bad() {
+	echo "FAIL  $*"
+	fail=1
+}
+ok() {
+	echo "ok    $*"
+}
+
+mcp_handshake() {
+	tmp=$(mktemp -d)
+	mkfifo "$tmp/in"
+	"$launcher" <"$tmp/in" >"$tmp/out" 2>"$tmp/err" &
+	pid=$!
+	exec 3>"$tmp/in"
+	printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"debian-packager-ai-doctor","version":"1"}}}' >&3
+	wait_for '"id":1' "$tmp/out" || { handshake_fail "no initialize reply"; return; }
+	printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+	printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' >&3
+	wait_for '"id":2' "$tmp/out" || { handshake_fail "no tools/list reply"; return; }
+	exec 3>&-
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	tools=$(cat "$tmp/out")
+	rm -rf "$tmp"
+	for t in debian-packager__review debian-packager__policy_lookup \
+		debian-packager__debhelper_at_compat debian-packager__package_info; do
+		case $tools in
+		*"\"$t\""*) ok "tool listed: $t" ;;
+		*) bad "tool missing from tools/list: $t" ;;
+		esac
+	done
+}
+
+handshake_fail() {
+	exec 3>&-
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	bad "MCP handshake: $1. Launcher stderr: $(tr '\n' ' ' <"$tmp/err" | cut -c1-300)"
+	rm -rf "$tmp"
+}
+
+wait_for() {
+	n=0
+	while [ $n -lt 200 ]; do
+		grep -q "$1" "$2" 2>/dev/null && return 0
+		kill -0 "$pid" 2>/dev/null || { grep -q "$1" "$2" 2>/dev/null && return 0; return 1; }
+		sleep 0.1
+		n=$((n + 1))
+	done
+	return 1
+}
+
+cmd_doctor() {
+	if [ ! -f "$data/installed" ]; then
+		bad "not installed. Run: $self setup"
+		exit 1
+	fi
+	say "install:   $data"
+	say "config:    $config"
+	say "audit log: $audit"
+	sed 's/^/versions:  /' "$data/installed"
+	for f in bin/interstellard wormholes/debian-packager wormholes/contained-debdev wormholes/ssh wormholes/local-exec; do
+		if [ -x "$data/$f" ]; then ok "binary: $f"; else bad "missing binary: $data/$f"; fi
+	done
+	if [ -f "$config" ]; then ok "config present"; else bad "missing config $config"; fi
+
+	rt=$(config_runtime)
+	[ -n "$rt" ] || rt=podman
+	if need "$rt"; then
+		ok "runtime: $rt"
+		for img in $(config_images); do
+			if "$rt" image inspect "$img" >/dev/null 2>&1; then
+				ok "image present: $img"
+			else
+				bad "image missing: $img. Run: $rt pull $img"
+			fi
+		done
+	else
+		bad "container runtime '$rt' not found in PATH"
+	fi
+
+	if [ "$fail" = 0 ] || [ -x "$data/bin/interstellard" ]; then
+		mcp_handshake
+	fi
+	if [ "$fail" = 0 ]; then
+		say "All checks passed."
+	else
+		say "Some checks failed."
+		exit 1
+	fi
+}
+
+[ $# -ge 1 ] || { usage; exit 1; }
+cmd=$1
+shift
+case $cmd in
+setup) cmd_setup "$@" ;;
+doctor) cmd_doctor "$@" ;;
+update) cmd_update "$@" ;;
+config) cmd_config "$@" ;;
+uninstall) cmd_uninstall "$@" ;;
+register) cmd_register "$@" ;;
+-h | --help | help) usage ;;
+*) usage >&2; exit 1 ;;
+esac
