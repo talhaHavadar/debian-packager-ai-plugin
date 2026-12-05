@@ -16,30 +16,46 @@ claude plugin marketplace add /path/to/debian-packager-ai-plugin
 claude plugin install debian-packager@debian-packager-ai
 ```
 
-Inside Claude Code the same steps are `/plugin marketplace add` and `/plugin install`. Then run setup once:
-
-```sh
-/path/to/debian-packager-ai-plugin/plugins/debian-packager/bin/debian-packager-ai setup
-```
-
-If you forget, the MCP server prints the exact setup command with its full path when it fails to start. Restart Claude Code after setup.
+Inside Claude Code the same steps are `/plugin marketplace add` and `/plugin install`. Restart Claude Code, then ask for a package review. No other step is needed.
 
 ## Quickstart for Codex
 
 ```sh
 codex plugin marketplace add /path/to/debian-packager-ai-plugin
 codex plugin add debian-packager@debian-packager-ai
+```
+
+Restart Codex and ask for a package review. Codex does not expand a plugin path variable in an MCP command, so the Codex manifest starts the launcher as `./bin/debian-packager-mcp` with `cwd` set to `.`, which Codex resolves to the plugin root.
+
+## First start
+
+- **First start:** the launcher downloads about 100 MB of binaries (interstellar, debian-packager and contained-debdev, checked against `SHA256SUMS`) and writes a default config with the `debian-unstable` builder. This took 6 to 8 seconds on a fast link. The launcher prints progress to stderr and keeps stdout clean for MCP.
+- **First build:** the first call for a builder pulls its image, about 1 GB. The pull happens inside the tool call and can take several minutes.
+- **Plugin update:** when the plugin pins newer versions, the launcher installs them on the next start. It never touches a config that exists, or an install made with `--from-source`.
+- **Concurrent starts:** two sessions that start at once share one download.
+- **Failure:** with no podman or docker, or with no network, the launcher exits with one line that names the problem and the `setup` and `doctor` commands.
+
+Run `setup` yourself to choose builders, pull images ahead of time, or register the server without the plugin system. It is optional.
+
+## Timeouts
+
+The Codex manifest sets `startup_timeout_sec` to 180 for the first-start download and `tool_timeout_sec` to 10800 (three hours) for long sbuild runs. `codex mcp get debian-packager` shows both values.
+
+Claude Code has no per-server startup timeout. The first start took 5 to 8 seconds in testing, well inside the default. On a slow link, start Claude Code with `MCP_TIMEOUT=<milliseconds>`. The plugin's `.mcp.json` sets `"timeout": 10800000` (three hours, in milliseconds) for tool calls. To change that limit for every server, set `MCP_TOOL_TIMEOUT=<milliseconds>`.
+
+Codex does not pass `XDG_*` variables to MCP servers, so the plugin uses the default paths under your home directory there.
+
+## Setup, optional
+
+Run setup to choose builders, to pull images before the first build, or to install without the plugin system:
+
+```sh
 /path/to/debian-packager-ai-plugin/plugins/debian-packager/bin/debian-packager-ai setup
 ```
 
-Restart Codex after setup. Codex does not expand a plugin path variable in an MCP command, so the Codex manifest starts the launcher as `./bin/debian-packager-mcp` with `cwd` set to `.`, which Codex resolves to the plugin root.
-
-## Without the plugin system
-
-Run setup, then register the launcher directly:
+Register the launcher directly in either tool:
 
 ```sh
-bin/debian-packager-ai setup
 bin/debian-packager-ai register --harness claude
 bin/debian-packager-ai register --harness codex
 ```
@@ -50,7 +66,7 @@ bin/debian-packager-ai register --harness codex
 2. Downloads the versions pinned in `plugins/debian-packager/versions` and checks each download against the release `SHA256SUMS`.
 3. Asks which builders to configure. The default is `debian-unstable`. The others are `ubuntu-resolute` and `ubuntu-devel`.
 4. Writes the gateway config.
-5. Pulls the builder images. This is the slow step. The MCP server never pulls or downloads anything.
+5. Pulls the builder images. This is the slow step.
 
 Options: `--builders debian-unstable,ubuntu-devel`, `--yes` (no questions), `--runtime podman|docker`, `--no-pull`, `--force` (replace a config you edited, keeping a `.bak`).
 

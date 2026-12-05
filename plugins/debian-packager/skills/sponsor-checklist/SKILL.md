@@ -7,7 +7,11 @@ description: Run the checks a sponsor does before uploading a sponsee's Debian p
 
 Run these checks before you upload someone else's package. Use `debian-packager__review` and the lookup tools for the technical checks and read the results. Do not repeat what the review already covers.
 
-If the `debian-packager` tools are not available, setup has not run. Tell the user to run `debian-packager-ai setup`. When the plugin is installed, the full path is in the launcher's error message.
+If the `debian-packager` tools are not available, the MCP server failed to start. The first start downloads the binaries, so a failure usually means no network, or no podman or docker. Tell the user to run `debian-packager-ai doctor`, or `debian-packager-ai setup` to install again. The server's error message has the full path of the command.
+
+## First use
+
+The first call for a builder pulls its container image, about 1 GB. It can take several minutes and runs once per builder. If a call is slow or its output mentions a pull, tell the user this is the one-time download. They can pull ahead of time, or pick other builders, with `debian-packager-ai setup`.
 
 ## 1. Run the review
 

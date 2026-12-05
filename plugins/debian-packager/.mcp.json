@@ -1,7 +1,8 @@
 {
   "mcpServers": {
     "debian-packager": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/debian-packager-mcp"
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/debian-packager-mcp",
+      "timeout": 10800000
     }
   }
 }

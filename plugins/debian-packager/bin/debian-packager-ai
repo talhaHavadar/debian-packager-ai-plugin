@@ -15,8 +15,21 @@ github=${DPA_GITHUB:-https://github.com/talhaHavadar}
 registry=ghcr.io/talhahavadar/contained-debdev
 all_builders="debian-unstable ubuntu-resolute ubuntu-devel"
 
+work=""
+lock=""
+cleanup() {
+	[ -z "$work" ] || rm -rf "$work"
+	[ -z "$lock" ] || rm -rf "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
 die() {
-	echo "debian-packager-ai: $*" >&2
+	if [ "${boot:-}" = 1 ]; then
+		echo "debian-packager-ai: $*. Run: $self setup (or $self doctor)" >&2
+	else
+		echo "debian-packager-ai: $*" >&2
+	fi
 	exit 1
 }
 
@@ -31,6 +44,7 @@ Usage: debian-packager-ai <command> [options]
 Commands:
   setup       Install the gateway and wormholes, write the config, pull builder images.
   doctor      Check the install and run a real MCP handshake.
+  bootstrap   Install the pinned release and a default config if missing. Used by the launcher.
   update      Reinstall the pinned binaries and refresh the configured images.
   config      Print the config, audit log and install paths.
   uninstall   Remove the install. Add --purge to remove config and logs too.
@@ -80,7 +94,7 @@ pick_runtime() {
 	elif need docker; then
 		runtime=docker
 	else
-		die "no container runtime found. Install podman (preferred) or docker, then run setup again."
+		die "no container runtime found. Install podman (preferred) or docker"
 	fi
 }
 
@@ -117,7 +131,7 @@ fetch_verified() {
 	rc=0
 	fetch "$base/$asset" "$dir/$asset" || rc=$?
 	if [ "$rc" = 44 ]; then
-		die "the pinned release $tag has no binaries yet. Run: $self setup --from-source <interstellar checkout> <wormholes checkout>"
+		boot=0 die "the pinned release $tag has no binaries yet. Run: $self setup --from-source <interstellar checkout> <wormholes checkout>"
 	fi
 	fetch "$base/SHA256SUMS" "$dir/SHA256SUMS" || die "could not download SHA256SUMS for $tag"
 	grep "  $asset\$" "$dir/SHA256SUMS" >"$dir/expected" ||
@@ -145,7 +159,6 @@ install_release() {
 	cv=$(version_of contained-debdev)
 	mkdir -p "$data"
 	work=$(mktemp -d "$data/dl.XXXXXX")
-	trap 'rm -rf "$work"' EXIT
 
 	fetch_verified "interstellar v$iv" "$github/interstellar/releases/download/v$iv" \
 		"interstellard_${iv}_linux_$cpu.tar.gz" "$work/i"
@@ -158,7 +171,7 @@ install_release() {
 	install_wormhole debian-packager "$pv"
 	install_wormhole contained-debdev "$cv"
 	rm -rf "$work"
-	trap - EXIT
+	work=""
 	printf 'interstellar=%s\ndebian-packager=%s\ncontained-debdev=%s\nsource=release\n' \
 		"$iv" "$pv" "$cv" >"$data/installed"
 }
@@ -389,6 +402,66 @@ cmd_setup() {
 	next_steps
 }
 
+binaries_ok() {
+	for f in bin/interstellard wormholes/debian-packager wormholes/contained-debdev wormholes/ssh wormholes/local-exec; do
+		[ -x "$data/$f" ] || return 1
+	done
+}
+
+pins_match() {
+	[ -f "$data/installed" ] || return 1
+	for k in interstellar debian-packager contained-debdev; do
+		[ "$(sed -n "s/^$k=//p" "$data/installed")" = "$(version_of "$k")" ] || return 1
+	done
+}
+
+needs_install() {
+	binaries_ok || return 0
+	[ "$(sed -n 's/^source=//p' "$data/installed" 2>/dev/null)" = local ] && return 1
+	pins_match && return 1
+	return 0
+}
+
+take_lock() {
+	mkdir -p "$(dirname "$data")"
+	n=0
+	while ! mkdir "$data.lock" 2>/dev/null; do
+		holder=$(cat "$data.lock/pid" 2>/dev/null || true)
+		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+			rm -rf "$data.lock"
+			continue
+		fi
+		n=$((n + 1))
+		[ $n -lt 300 ] || die "timed out waiting for another install to finish"
+		sleep 1
+	done
+	lock=$data.lock
+	echo $$ >"$lock/pid"
+}
+
+cmd_bootstrap() {
+	boot=1 from_source="" runtime=""
+	exec 1>&2
+	[ -f "$versions_file" ] || die "missing $versions_file"
+	if needs_install || [ ! -f "$config" ]; then
+		take_lock
+		rm -rf "$data"/dl.*
+		if needs_install; then
+			check_tools
+			echo "Installing debian-packager binaries (first start, about 100 MB)"
+			install_release
+		fi
+		if [ ! -f "$config" ]; then
+			pick_runtime
+			builders=debian-unstable
+			force=0
+			install_config
+		fi
+		rm -rf "$lock"
+		lock=""
+	fi
+}
+
 cmd_update() {
 	[ -f "$data/installed" ] || die "not installed. Run: $self setup"
 	pull=1
@@ -556,6 +629,7 @@ cmd=$1
 shift
 case $cmd in
 setup) cmd_setup "$@" ;;
+bootstrap) cmd_bootstrap ;;
 doctor) cmd_doctor "$@" ;;
 update) cmd_update "$@" ;;
 config) cmd_config "$@" ;;

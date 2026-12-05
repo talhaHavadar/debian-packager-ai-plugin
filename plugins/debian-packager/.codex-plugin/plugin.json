@@ -18,7 +18,9 @@
   "mcpServers": {
     "debian-packager": {
       "command": "./bin/debian-packager-mcp",
-      "cwd": "."
+      "cwd": ".",
+      "startup_timeout_sec": 180,
+      "tool_timeout_sec": 10800
     }
   },
   "interface": {
