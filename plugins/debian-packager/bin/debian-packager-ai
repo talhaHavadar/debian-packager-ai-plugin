@@ -381,7 +381,7 @@ cmd_setup() {
 		for b in $(echo "$builders" | tr ',' ' '); do
 			imgs="$imgs $(image_for "$b")"
 		done
-		# shellcheck disable=SC2086
+		# shellcheck disable=SC2086  # image names have no spaces; one argument per image
 		pull_images $imgs
 	else
 		say "Skipped image pull. Pull the images before the first build."
@@ -403,7 +403,7 @@ cmd_update() {
 		install_release
 	fi
 	if [ "$pull" = 1 ]; then
-		# shellcheck disable=SC2046
+		# shellcheck disable=SC2046  # image names have no spaces; one argument per image
 		pull_images $(config_images)
 	fi
 	say "Updated."
