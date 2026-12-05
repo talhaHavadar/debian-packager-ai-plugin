@@ -86,7 +86,31 @@ Files, with the XDG variables honored:
 
 The `contained` script is written by the contained-debdev wormhole on the first build, to `~/.local/share/debian-packager-ai/contained`. It needs no root.
 
-## Releases
+## Updating
+
+Claude Code:
+
+```sh
+claude plugin marketplace update debian-packager-ai
+claude plugin update debian-packager@debian-packager-ai
+```
+
+Then restart Claude Code or run `/reload-plugins`.
+
+Codex:
+
+```sh
+codex plugin marketplace upgrade debian-packager-ai
+codex plugin add debian-packager@debian-packager-ai
+```
+
+Then restart Codex. New pinned binaries install on the next start.
+
+## Releasing
+
+Both tools key an installed plugin by the manifest `version`, so every release must bump it. Run `scripts/release.sh X.Y.Z`. It sets the version in both `plugin.json` files, commits "Release X.Y.Z" and creates the tag `vX.Y.Z`. It then prints the push command: `git push origin main vX.Y.Z`. CI fails when the two manifest versions differ.
+
+## Pinned binary releases
 
 Setup downloads three release assets, pinned in `plugins/debian-packager/versions`:
 
