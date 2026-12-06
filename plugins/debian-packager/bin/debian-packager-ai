@@ -9,6 +9,7 @@ versions_file="$here/../versions"
 data=${XDG_DATA_HOME:-$HOME/.local/share}/debian-packager-ai
 config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/debian-packager-ai
 config=$config_dir/config.yaml
+remote_file=$config_dir/remote-url
 state=${XDG_STATE_HOME:-$HOME/.local/state}/debian-packager-ai
 audit=$state/audit.jsonl
 github=${DPA_GITHUB:-https://github.com/talhaHavadar}
@@ -58,6 +59,9 @@ setup options:
   --no-pull           Do not pull builder images.
   --from-source INTERSTELLAR_DIR WORMHOLES_DIR
                       Build binaries from local checkouts with go instead of downloading.
+  --remote URL        Use an interstellar gateway that is already running elsewhere,
+                      for example http://host:8420/mcp. Installs nothing locally.
+  --local             Go back to the local gateway after using --remote.
 
 register options:
   --harness claude|codex
@@ -351,9 +355,98 @@ Check the install any time with: $self doctor
 NEXT
 }
 
+normalize_url() {
+	case $1 in
+	http://* | https://*) ;;
+	*) die "gateway URL must start with http:// or https://" ;;
+	esac
+	u=${1%/}
+	case $u in
+	*/mcp) ;;
+	*) u=$u/mcp ;;
+	esac
+	echo "$u"
+}
+
+remote_call() {
+	# remote_call URL JSON [SESSION_ID]; prints the reply body, or fails
+	curl -sS -m 15 -X POST "$1" \
+		-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+		${3:+-H "Mcp-Session-Id: $3"} -d "$2"
+}
+
+remote_check() {
+	url=$1
+	hdr=$(mktemp)
+	reply=$(curl -sS -m 15 -D "$hdr" -X POST "$url" \
+		-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+		-d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"debian-packager-ai","version":"1"}}}') || {
+		rm -f "$hdr"
+		return 1
+	}
+	sid=$(tr -d '\r' <"$hdr" | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: *//p' | head -n1)
+	rm -f "$hdr"
+	case $reply in *'"serverInfo"'*) ;; *) return 1 ;; esac
+	remote_call "$url" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$sid" >/dev/null || true
+	tools=$(remote_call "$url" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$sid") || return 1
+	[ -z "$sid" ] || curl -sS -m 5 -o /dev/null -X DELETE "$url" -H "Mcp-Session-Id: $sid" || true
+	return 0
+}
+
+unregister_remote() {
+	if need claude; then
+		claude mcp remove --scope user debian-packager >/dev/null 2>&1 && say "Removed the remote from Claude Code."
+	fi
+	if need codex; then
+		codex mcp remove debian-packager >/dev/null 2>&1 && say "Removed the remote from Codex."
+	fi
+	return 0
+}
+
+register_remote() {
+	registered=0
+	if need claude; then
+		claude mcp remove --scope user debian-packager >/dev/null 2>&1 || true
+		claude mcp add --scope user --transport http debian-packager "$1" || die "claude mcp add failed"
+		registered=1
+	fi
+	if need codex; then
+		codex mcp remove debian-packager >/dev/null 2>&1 || true
+		codex mcp add debian-packager --url "$1" || die "codex mcp add failed"
+		registered=1
+	fi
+	if [ "$registered" = 0 ]; then
+		say "Neither claude nor codex is in PATH. Register the URL yourself:"
+		say "  claude mcp add --scope user --transport http debian-packager $1"
+		say "  codex mcp add debian-packager --url $1"
+	fi
+}
+
+setup_remote() {
+	url=$(normalize_url "$1")
+	need curl || die "curl is required to check a remote gateway"
+	say "Checking $url"
+	remote_check "$url" || die "no MCP server answered at $url"
+	case $tools in
+	*'"debian-packager__review"'*) ;;
+	*) say "Warning: the gateway does not list debian-packager__review. It needs the debian-packager and contained-debdev wormholes." ;;
+	esac
+	mkdir -p "$config_dir"
+	echo "$url" >"$remote_file"
+	register_remote "$url"
+	cat <<NEXT
+
+Remote gateway set: $url
+Nothing was installed on this machine. The plugin's own local server now exits at
+start, so the skills use the remote one. The remote needs its own builder targets.
+Next: restart Claude Code or Codex. Switch back with: $self setup --local
+Before removing the plugin, run: $self uninstall
+NEXT
+}
+
 cmd_setup() {
 	builders="" runtime="" force=0 yes=0 pull=1 from_source=""
-	src_i="" src_w=""
+	src_i="" src_w="" remote_arg="" local=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--builders) builders=${2:?--builders needs a value}; shift 2 ;;
@@ -361,6 +454,8 @@ cmd_setup() {
 		--yes | -y) yes=1; shift ;;
 		--force) force=1; shift ;;
 		--no-pull) pull=0; shift ;;
+		--remote) remote_arg=${2:?--remote needs a URL}; shift 2 ;;
+		--local) local=1; shift ;;
 		--from-source)
 			[ $# -ge 3 ] || die "--from-source needs two paths: INTERSTELLAR_DIR WORMHOLES_DIR"
 			from_source=1 src_i=$2 src_w=$3; shift 3 ;;
@@ -368,6 +463,34 @@ cmd_setup() {
 		esac
 	done
 	[ -f "$versions_file" ] || die "missing $versions_file"
+
+	if [ -n "$remote_arg" ] && [ "$local" = 1 ]; then
+		die "use either --remote or --local, not both"
+	fi
+	if [ -z "$remote_arg" ] && [ "$local" = 0 ] && [ "$yes" = 0 ] && is_tty && [ -z "$from_source" ] && [ -z "$builders" ]; then
+		cur=$(cat "$remote_file" 2>/dev/null || true)
+		say "Where should the gateway run?"
+		say "  1) On this machine (installs binaries and builder images)"
+		say "  2) On another machine that already runs an interstellar gateway"
+		printf 'Choose [1]: '
+		read -r answer || answer=
+		if [ "$answer" = 2 ]; then
+			printf 'Gateway URL%s: ' "${cur:+ [$cur]}"
+			read -r remote_arg || remote_arg=
+			[ -n "$remote_arg" ] || remote_arg=$cur
+			[ -n "$remote_arg" ] || die "no URL given"
+		fi
+	fi
+	if [ -n "$remote_arg" ]; then
+		setup_remote "$remote_arg"
+		return
+	fi
+	if [ "$local" = 1 ]; then
+		rm -f "$remote_file"
+		unregister_remote
+	elif [ -f "$remote_file" ]; then
+		say "Note: a remote gateway is configured ($(cat "$remote_file")). Run setup --local to use the local gateway."
+	fi
 	check_tools
 
 	if [ -z "$builders" ]; then
@@ -486,6 +609,7 @@ cmd_config() {
 	say "config:    $config"
 	say "audit log: $audit"
 	say "install:   $data"
+	[ ! -f "$remote_file" ] || say "remote:    $(cat "$remote_file")"
 	say "Edit the config, then restart Claude Code or Codex. Setup keeps a hand-edited config unless you pass --force."
 }
 
@@ -502,6 +626,10 @@ cmd_uninstall() {
 		confirm "Remove $data$([ "$purge" = 1 ] && echo ", $config_dir and $state")?" || die "cancelled"
 	fi
 	rm -rf "$data"
+	if [ -f "$remote_file" ]; then
+		rm -f "$remote_file"
+		unregister_remote
+	fi
 	if [ "$purge" = 1 ]; then
 		rm -rf "$config_dir" "$state"
 	fi
@@ -585,6 +713,31 @@ wait_for() {
 }
 
 cmd_doctor() {
+	if [ -f "$remote_file" ]; then
+		url=$(cat "$remote_file")
+		say "remote:    $url"
+		if remote_check "$url"; then
+			ok "MCP handshake with $url"
+			for t in debian-packager__review debian-packager__policy_lookup \
+				debian-packager__debhelper_at_compat debian-packager__package_info; do
+				case $tools in
+				*"\"$t\""*) ok "tool listed: $t" ;;
+				*) bad "tool missing from tools/list: $t" ;;
+				esac
+			done
+		else
+			bad "no MCP server answered at $url"
+		fi
+		if need claude && ! claude mcp get debian-packager >/dev/null 2>&1; then
+			bad "Claude Code has no user-scope debian-packager server. Run: $self setup --remote $url"
+		fi
+		if [ "$fail" = 0 ]; then
+			say "All checks passed."
+			return
+		fi
+		say "Some checks failed."
+		exit 1
+	fi
 	if [ ! -f "$data/installed" ]; then
 		bad "not installed. Run: $self setup"
 		exit 1

@@ -128,6 +128,35 @@ bin/debian-packager-ai register --harness claude
 bin/debian-packager-ai register --harness codex
 ```
 
+## Use a remote gateway
+
+If an interstellar gateway already runs on another machine, point Claude Code
+and Codex at it instead of installing anything locally:
+
+```sh
+bin/debian-packager-ai setup --remote http://build-host:8420/mcp
+```
+
+Setup checks that the gateway answers, saves the URL to
+`~/.config/debian-packager-ai/remote-url`, and registers it as a user-scope
+`debian-packager` HTTP server with `claude mcp add` and `codex mcp add`, for
+whichever of the two is installed. Interactive `setup` asks the same question.
+Restart the tool afterwards.
+
+Things to know:
+
+- The plugin is not edited, so plugin updates do not undo this. The plugin's
+  own local server sees the saved URL and exits at start. Claude Code lists it
+  as failed. That is expected.
+- The remote server is registered by the setup command, not by the plugin.
+  Removing the plugin does not remove it. Run `bin/debian-packager-ai
+  uninstall` first, or `claude mcp remove debian-packager` afterwards.
+- `setup --local` removes the remote and goes back to the local gateway.
+  `doctor` checks the remote and its registration.
+- The remote machine needs the `debian-packager` and `contained-debdev`
+  wormholes and its own builder targets. The plugin sends no credentials, so
+  keep the gateway on a trusted network.
+
 ## What setup does
 
 1. Checks for a container runtime, `curl` or `wget`, `tar` and `sha256sum`.
