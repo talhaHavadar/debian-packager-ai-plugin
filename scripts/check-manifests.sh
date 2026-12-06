@@ -34,7 +34,7 @@ for k, x in v.items():
     print(k, x)
 PY
 ) || { echo "could not read versions"; exit 1; }
-if [ "$(echo "$versions" | awk '{print $2}' | sort -u | wc -l)" != 1 ] ||
+if [ "$(echo "$versions" | awk '{print $2}' | sort -u | wc -l | tr -d " ")" != 1 ] ||
 	echo "$versions" | awk '{print $2}' | grep -qx None; then
 	echo "version mismatch or missing:"
 	echo "$versions"
