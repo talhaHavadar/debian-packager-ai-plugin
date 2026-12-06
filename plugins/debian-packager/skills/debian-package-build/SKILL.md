@@ -7,6 +7,8 @@ description: Build and check a Debian package in a container. Use when asked to 
 
 This skill uses the `debian-packager` MCP tools: `debian-packager__build_source_package`, `debian-packager__build_binary_package`, `debian-packager__lint` and `debian-packager__check_watch`.
 
+The tools can also come from a remote gateway that `debian-packager-ai setup --remote` registered as a separate MCP server named `debian-packager`. If the plugin's own server lists no tools, use that one.
+
 If those tools are not available, the MCP server failed to start. The first start downloads the binaries, so a failure usually means no network, or no podman or docker. Tell the user to run `debian-packager-ai doctor`, or `debian-packager-ai setup` to install again. The server's error message has the full path of the command.
 
 ## First use

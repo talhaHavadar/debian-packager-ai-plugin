@@ -146,11 +146,12 @@ Restart the tool afterwards.
 Things to know:
 
 - The plugin is not edited, so plugin updates do not undo this. The plugin's
-  own local server sees the saved URL and exits at start. Claude Code lists it
-  as failed. That is expected.
+  own local server sees the saved URL and stays up as an empty placeholder
+  with no tools. Its instructions tell the agent to use the remote
+  `debian-packager` server. `/mcp` shows both, the placeholder with 0 tools.
 - The remote server is registered by the setup command, not by the plugin.
   Removing the plugin does not remove it. Run `bin/debian-packager-ai
-  uninstall` first, or `claude mcp remove debian-packager` afterwards.
+uninstall` first, or `claude mcp remove debian-packager` afterwards.
 - `setup --local` removes the remote and goes back to the local gateway.
   `doctor` checks the remote and its registration.
 - The remote machine needs the `debian-packager` and `contained-debdev`

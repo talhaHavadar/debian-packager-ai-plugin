@@ -7,6 +7,8 @@ description: Run the checks a sponsor does before uploading a sponsee's Debian p
 
 Run these checks before you upload someone else's package. Use `debian-packager__review` and the lookup tools for the technical checks and read the results. Do not repeat what the review already covers.
 
+The tools can also come from a remote gateway that `debian-packager-ai setup --remote` registered as a separate MCP server named `debian-packager`. If the plugin's own server lists no tools, use that one.
+
 If the `debian-packager` tools are not available, the MCP server failed to start. The first start downloads the binaries, so a failure usually means no network, or no podman or docker. Tell the user to run `debian-packager-ai doctor`, or `debian-packager-ai setup` to install again. The server's error message has the full path of the command.
 
 ## First use

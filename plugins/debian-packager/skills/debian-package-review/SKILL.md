@@ -7,6 +7,8 @@ description: Review a Debian source package the way a Debian Developer would bef
 
 This skill uses the `debian-packager` MCP tools. They run in a container on the user's machine and are named `debian-packager__review`, `debian-packager__policy_lookup`, `debian-packager__debhelper_at_compat` and `debian-packager__package_info`.
 
+The tools can also come from a remote gateway that `debian-packager-ai setup --remote` registered as a separate MCP server named `debian-packager`. If the plugin's own server lists no tools, use that one.
+
 If those tools are not available, the MCP server failed to start. The first start downloads the binaries, so a failure usually means no network, or no podman or docker. Tell the user to run `debian-packager-ai doctor`, or `debian-packager-ai setup` to install again. The server's error message has the full path of the command.
 
 ## First use

@@ -6,7 +6,28 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/debian-packager-ai
 
 config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/debian-packager-ai
 if [ -f "$config_dir/remote-url" ]; then
-	echo "debian-packager: remote gateway $(cat "$config_dir/remote-url") is configured; the local server is not started. Run 'debian-packager-ai setup --local' to use a local gateway." >&2
+	# A remote gateway is registered as its own MCP server. Stay up as an empty
+	# server so this one does not show as failed, and say where the tools are.
+	url=$(tr -d '"\\\n' <"$config_dir/remote-url")
+	note="This is a placeholder with no tools. The debian-packager tools run on a remote gateway ($url), registered as the MCP server named debian-packager. Use the tools from that server."
+	echo "debian-packager: remote gateway $url is configured; serving no tools. Run 'debian-packager-ai setup --local' to use a local gateway." >&2
+	while IFS= read -r line || [ -n "$line" ]; do
+		id=$(printf '%s' "$line" | sed -n 's/.*"id": *\("[^"]*"\).*/\1/p')
+		[ -n "$id" ] || id=$(printf '%s' "$line" | sed -n 's/.*"id": *\([0-9][0-9]*\).*/\1/p')
+		[ -n "$id" ] || continue
+		case $line in
+		*'"method":"initialize"'* | *'"method": "initialize"'*)
+			ver=$(printf '%s' "$line" | sed -n 's/.*"protocolVersion": *"\([^"]*\)".*/\1/p')
+			printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"debian-packager-remote-placeholder","version":"1"},"instructions":"%s"}}\n' \
+				"$id" "${ver:-2025-03-26}" "$note" ;;
+		*'"method":"tools/list"'* | *'"method": "tools/list"'*)
+			printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+		*'"method":"ping"'* | *'"method": "ping"'*)
+			printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+		*)
+			printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
+		esac
+	done
 	exit 0
 fi
 
