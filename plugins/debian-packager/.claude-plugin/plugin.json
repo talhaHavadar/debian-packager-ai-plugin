@@ -1,6 +1,6 @@
 {
   "name": "debian-packager",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Review, build and lint Debian source packages in a container, with Debian policy and debhelper lookups.",
   "author": { "name": "Talha Can Havadar" },
   "homepage": "https://github.com/talhaHavadar/interstellar",
