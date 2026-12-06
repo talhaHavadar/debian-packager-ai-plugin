@@ -1,6 +1,6 @@
 {
   "name": "debian-packager",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Review, build and lint Debian source packages in a container, with Debian policy and debhelper lookups.",
   "author": {
     "name": "Talha Can Havadar"
